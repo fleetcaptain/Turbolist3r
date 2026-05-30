@@ -13,6 +13,7 @@ import os
 import argparse
 import time
 import hashlib
+import json
 import random
 import multiprocessing
 import threading
@@ -23,9 +24,11 @@ from collections import Counter
 # external modules
 try:
     from subbrute import subbrute
-except:
-    pass
-    #print("Failed to import subbrute, you will not be able to bruteforce")
+except ImportError as e:
+    subbrute = None
+    subbrute_import_error = e
+else:
+    subbrute_import_error = None
 import requests
 
 # import dnslib, which provides better features compared to dns.resolver for finding subdomains
@@ -40,6 +43,11 @@ if sys.version > '3':
 else:
     import urlparse
     import urllib
+
+try:
+    text_type = (str, unicode)
+except NameError:
+    text_type = (str,)
 
 # In case you cannot install some of the required development packages
 # there's also an option to disable the SSL warning:
@@ -66,14 +74,11 @@ if is_windows:
     R = '\033[91m'  # red
     W = '\033[0m'  # white
     try:
-        import win_unicode_console, colorama
+        import colorama
 
-        win_unicode_console.enable()
-        colorama.init()
-        # Now the unicode will work ^_^
-    except:
-        print("[!] Error: Coloring libraries not installed ,no coloring will be used [Check the readme]")
-        G = Y = B = R = W = G = Y = B = R = W = ''
+        colorama.just_fix_windows_console()
+    except Exception:
+        pass
 
 
 else:
@@ -154,6 +159,10 @@ def write_file(filename, subdomains):
             f.write(subdomain + "\r\n")
 
 
+def debug_enabled():
+    return globals().get('debug', False)
+
+
 def subdomain_sorting_key(hostname):
     """Sorting key for subdomains
 
@@ -183,7 +192,8 @@ def subdomain_sorting_key(hostname):
 class enumratorBase(object):
     def __init__(self, base_url, engine_name, domain, subdomains=None, silent=False, verbose=True):
         subdomains = subdomains or []
-        self.domain = urlparse.urlparse(domain).netloc
+        parsed_domain = urlparse.urlparse(domain)
+        self.domain = (parsed_domain.netloc or parsed_domain.path).split('/')[0].lower()
         self.session = requests.Session()
         self.subdomains = []
         self.timeout = 25
@@ -214,13 +224,15 @@ class enumratorBase(object):
         url = self.base_url.format(query=query, page_no=page_no)
         try:
             resp = self.session.get(url, headers=self.headers, timeout=self.timeout)
-        except Exception:
+        except Exception as e:
+            if self.verbose or debug_enabled():
+                self.print_(R + "[!] %s request failed: %s" % (self.engine_name, e) + W)
             resp = None
         return self.get_response(resp)
 
     def get_response(self, response):
         if response is None:
-            return 0
+            return ""
         return response.text if hasattr(response, "text") else response.content
 
     def check_max_subdomains(self, count):
@@ -324,6 +336,7 @@ class GoogleEnum(enumratorBaseThreaded):
 
     def extract_domains(self, resp):
         link_regx = re.compile(r'<cite.*?>(.*?)<\/cite>')
+        links_list = []
         try:
             links_list = link_regx.findall(resp)
             for link in links_list:
@@ -340,7 +353,7 @@ class GoogleEnum(enumratorBaseThreaded):
         return links_list
 
     def check_response_errors(self, resp):
-        if (type(resp) is str or type(resp) is unicode) and 'Our systems have detected unusual traffic' in resp:
+        if isinstance(resp, text_type) and 'Our systems have detected unusual traffic' in resp:
             self.print_(R + "[!] Error: Google probably now is blocking our requests" + W)
             self.print_(R + "[~] Finished now the Google Enumeration ..." + W)
             return False
@@ -426,6 +439,7 @@ class AskEnum(enumratorBaseThreaded):
 
     def extract_domains(self, resp):
         link_regx = re.compile(r'<td>(.*?)</td>', re.IGNORECASE)
+        links_list = []
         try:
             links_list = link_regx.findall(resp)
             for link in links_list:
@@ -470,6 +484,7 @@ class BingEnum(enumratorBaseThreaded):
     def extract_domains(self, resp):
         link_regx = re.compile(r'<li class="b_algo"><h2><a href="(.*?)"')
         link_regx2 = re.compile(r'<div class="b_title"><h2><a href="(.*?)"')
+        links_list = []
         try:
             links = link_regx.findall(resp)
             links2 = link_regx2.findall(resp)
@@ -515,6 +530,7 @@ class BaiduEnum(enumratorBaseThreaded):
     def extract_domains(self, resp):
         found_newdomain = False
         subdomain_list = []
+        links = []
         link_regx = re.compile(r'<a.*?class="c-showurl".*?>(.*?)</a>')
         try:
             links = link_regx.findall(resp)
@@ -582,6 +598,8 @@ class NetcraftEnum(enumratorBaseThreaded):
     def get_next(self, resp):
         link_regx = re.compile(r'<A href="(.*?)"><b>Next page</b></a>')
         link = link_regx.findall(resp)
+        if not link:
+            return None
         link = re.sub(r'host=.*?%s' % self.domain, 'host=%s' % self.domain, link[0])
         url = 'https://searchdns.netcraft.com' + link
         return url
@@ -603,18 +621,20 @@ class NetcraftEnum(enumratorBaseThreaded):
     def enumerate(self):
         start_url = self.base_url.format(domain='example.com')
         resp = self.req(start_url)
-        cookies = self.get_cookies(resp.headers)
+        cookies = self.get_cookies(resp.headers if resp is not None else {})
         url = self.base_url.format(domain=self.domain)
         while True:
             resp = self.get_response(self.req(url, cookies))
             self.extract_domains(resp)
-            if 'Next page' not in resp:
+            if not resp or 'Next page' not in resp:
                 return self.subdomains
-                break
             url = self.get_next(resp)
+            if not url:
+                return self.subdomains
 
     def extract_domains(self, resp):
         link_regx = re.compile(r'<a href="http://toolbar.netcraft.com/site_report\?url=(.*)">')
+        links_list = []
         try:
             links_list = link_regx.findall(resp)
             for link in links_list:
@@ -656,11 +676,11 @@ class DNSdumpster(enumratorBaseThreaded):
                 response = dnslib.DNSRecord.parse(response_q)
         except Exception as e:
             # probably socket timed out
-            if self.verbose or debug:
-                print("Error: rcode for " + host + " in DNSDumpster = " + rcode)
+            if self.verbose or debug_enabled():
+                print("Error: DNSDumpster lookup failed for " + host)
                 print(str(e))
             pass
-        if debug:
+        if debug_enabled():
                 print(str(response))
                 print()
 
@@ -742,7 +762,7 @@ class DNSdumpster(enumratorBaseThreaded):
 class Virustotal(enumratorBaseThreaded):
     def __init__(self, domain, subdomains=None, q=None, silent=False, verbose=True):
         subdomains = subdomains or []
-        base_url = 'https://www.virustotal.com/en/domain/{domain}/information/'
+        base_url = 'https://www.virustotal.com/api/v3/domains/{domain}/subdomains'
         self.engine_name = "Virustotal"
         self.q = q
         super(Virustotal, self).__init__(base_url, self.engine_name, domain, subdomains, q=q, silent=silent,
@@ -752,8 +772,14 @@ class Virustotal(enumratorBaseThreaded):
     # the main send_req need to be rewritten
     def send_req(self, url):
 
+        api_key = os.environ.get('VIRUSTOTAL_API_KEY') or os.environ.get('VT_API_KEY')
+        if not api_key:
+            self.print_(Y + "[!] Virustotal requires VIRUSTOTAL_API_KEY or VT_API_KEY; skipping." + W)
+            return ""
+        headers = dict(self.headers)
+        headers['x-apikey'] = api_key
         try:
-            resp = self.session.get(url, headers=self.headers, timeout=self.timeout)
+            resp = self.session.get(url, headers=headers, timeout=self.timeout)
         except Exception as e:
             self.print_(e)
             resp = None
@@ -769,25 +795,32 @@ class Virustotal(enumratorBaseThreaded):
 
     def extract_domains(self, resp):
         link_regx = re.compile(r'<div class="enum.*?">.*?<a target="_blank" href=".*?">(.*?)</a>', re.S)
+        links = []
         try:
-            links = link_regx.findall(resp)
-            for link in links:
-                subdomain = link.strip()
-                if not subdomain.endswith(self.domain):
-                    continue
-                if subdomain not in self.subdomains and subdomain != self.domain:
-                    if self.verbose:
-                        self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
-                    self.subdomains.append(subdomain.strip())
+            payload = json.loads(resp)
+            links = [item.get('id', '') for item in payload.get('data', []) if isinstance(item, dict)]
         except Exception:
-            pass
+            try:
+                links = link_regx.findall(resp)
+            except Exception:
+                links = []
+
+        for link in links:
+            subdomain = link.strip().lower()
+            if not subdomain.endswith(self.domain):
+                continue
+            if subdomain not in self.subdomains and subdomain != self.domain:
+                if self.verbose:
+                    self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
+                self.subdomains.append(subdomain)
+        return links
 
 
 class ThreatCrowd(enumratorBaseThreaded):
     def __init__(self, domain, subdomains=None, q=None, silent=False, verbose=True):
         subdomains = subdomains or []
-        base_url = 'https://www.threatcrowd.org/searchApi/v2/domain/report/?domain={domain}'
-        self.engine_name = "ThreatCrowd"
+        base_url = 'https://otx.alienvault.com/api/v1/indicators/domain/{domain}/passive_dns'
+        self.engine_name = "AlienVault OTX"
         self.q = q
         super(ThreatCrowd, self).__init__(base_url, self.engine_name, domain, subdomains, q=q, silent=silent,
                                           verbose=verbose)
@@ -796,8 +829,20 @@ class ThreatCrowd(enumratorBaseThreaded):
     def req(self, url):
 
         try:
-            resp = self.session.get(url, headers=self.headers, timeout=self.timeout)
-        except Exception:
+            headers = dict(self.headers)
+            api_key = os.environ.get('OTX_API_KEY')
+            if api_key:
+                headers['X-OTX-API-KEY'] = api_key
+            resp = self.session.get(url, headers=headers, timeout=self.timeout)
+            if resp.status_code == 429:
+                self.print_(Y + "[!] AlienVault OTX rate-limited anonymous access; set OTX_API_KEY to use this source." + W)
+                return ""
+            if resp.status_code >= 400:
+                self.print_(Y + "[!] AlienVault OTX returned HTTP %s; skipping." % resp.status_code + W)
+                return ""
+        except Exception as e:
+            if self.verbose or debug_enabled():
+                self.print_(R + "[!] AlienVault OTX request failed: %s" % e + W)
             resp = None
 
         return self.get_response(resp)
@@ -809,30 +854,31 @@ class ThreatCrowd(enumratorBaseThreaded):
         return self.subdomains
 
     def extract_domains(self, resp):
+        links = []
         try:
-            import json
-        except Exception as e:
-            self.print_(e)
-            return
+            payload = json.loads(resp)
+            if 'subdomains' in payload:
+                links = payload.get('subdomains', [])
+            else:
+                links = [item.get('hostname', '') for item in payload.get('passive_dns', []) if isinstance(item, dict)]
+        except Exception:
+            links = []
 
-        try:
-            links = json.loads(resp)['subdomains']
-            for link in links:
-                subdomain = link.strip()
-                if not subdomain.endswith(self.domain):
-                    continue
-                if subdomain not in self.subdomains and subdomain != self.domain:
-                    if self.verbose:
-                        self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
-                    self.subdomains.append(subdomain.strip())
-        except Exception as e:
-            pass
+        for link in links:
+            subdomain = link.strip().lower()
+            if not subdomain.endswith(self.domain):
+                continue
+            if subdomain not in self.subdomains and subdomain != self.domain:
+                if self.verbose:
+                    self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
+                self.subdomains.append(subdomain)
+        return links
 
 
 class CrtSearch(enumratorBaseThreaded):
     def __init__(self, domain, subdomains=None, q=None, silent=False, verbose=True):
         subdomains = subdomains or []
-        base_url = 'https://crt.sh/?q=%25.{domain}'
+        base_url = 'https://crt.sh/?Identity=%25.{domain}&output=json'
         self.engine_name = "SSL Certificates"
         self.q = q
         super(CrtSearch, self).__init__(base_url, self.engine_name, domain, subdomains, q=q, silent=silent,
@@ -856,30 +902,38 @@ class CrtSearch(enumratorBaseThreaded):
         return self.subdomains
 
     def extract_domains(self, resp):
-        link_regx = re.compile(r'<TD>(.*?)</TD>')
+        link_regx = re.compile(r'<TD>(.*?)</TD>', re.IGNORECASE)
+        links = []
         try:
-            links = link_regx.findall(resp)
-            for link in links:
-                subdomain = link.strip()
-                if not subdomain.endswith(self.domain) or '*' in subdomain:
-                    continue
-
-                if '@' in subdomain:
-                    subdomain = subdomain[subdomain.find('@') + 1:]
-
-                if subdomain not in self.subdomains and subdomain != self.domain:
-                    if self.verbose:
-                        self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
-                    self.subdomains.append(subdomain.strip())
+            for row in json.loads(resp):
+                if isinstance(row, dict):
+                    links.append(row.get('common_name', ''))
+                    links.extend(row.get('name_value', '').splitlines())
         except Exception as e:
-            pass
+            try:
+                links = link_regx.findall(resp)
+            except Exception:
+                links = []
+
+        for link in links:
+            subdomain = link.strip().lower()
+            if '@' in subdomain:
+                subdomain = subdomain[subdomain.find('@') + 1:]
+            if not subdomain.endswith(self.domain) or '*' in subdomain:
+                continue
+
+            if subdomain not in self.subdomains and subdomain != self.domain:
+                if self.verbose:
+                    self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
+                self.subdomains.append(subdomain)
+        return links
 
 
 class PassiveDNS(enumratorBaseThreaded):
     def __init__(self, domain, subdomains=None, q=None, silent=False, verbose=True):
         subdomains = subdomains or []
-        base_url = 'http://ptrarchive.com/tools/search.htm?label={domain}'
-        self.engine_name = "PassiveDNS"
+        base_url = 'https://api.hackertarget.com/hostsearch/?q={domain}'
+        self.engine_name = "HackerTarget"
         self.q = q
         super(PassiveDNS, self).__init__(base_url, self.engine_name, domain, subdomains, q=q, silent=silent,
                                          verbose=verbose)
@@ -889,7 +943,7 @@ class PassiveDNS(enumratorBaseThreaded):
 
         agents_url = 'http://www.webuseragents.com/recent'
         try:
-            resp = session.get(agents_url, headers=self.headers, timeout=self.timeout)
+            resp = self.session.get(agents_url, headers=self.headers, timeout=self.timeout)
             agents_list = self.get_response(resp)
             agents_regex = re.compile(r'<a href="/ua/.*?>(.*)</a>')
             agents = agents_regex.findall(agents_list)
@@ -902,9 +956,6 @@ class PassiveDNS(enumratorBaseThreaded):
     def req(self, url):
 
         try:
-            if self.get_agent():
-                self.headers['User-Agent'] = self.get_agent()
-
             resp = self.session.get(url, headers=self.headers, timeout=self.timeout)
 
         except Exception as e:
@@ -921,18 +972,25 @@ class PassiveDNS(enumratorBaseThreaded):
 
     def extract_domains(self, resp):
         link_regx = re.compile(r'<td>(.*?)</td>')
+        links = []
         try:
-            links = link_regx.findall(resp)
-            for link in links:
-                if self.domain not in link:
-                    continue
-                subdomain = link[:link.find('[')].strip()
-                if subdomain not in self.subdomains and subdomain != self.domain and subdomain.endswith(self.domain):
-                    if self.verbose:
-                        self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
-                    self.subdomains.append(subdomain.strip())
+            if isinstance(resp, text_type) and ',' in resp:
+                links = [line.split(',', 1)[0] for line in resp.splitlines() if ',' in line]
+            else:
+                links = link_regx.findall(resp)
         except Exception:
-            pass
+            links = []
+
+        for link in links:
+            if self.domain not in link:
+                continue
+            subdomain = link[:link.find('[')].strip() if '[' in link else link.strip()
+            subdomain = subdomain.lower()
+            if subdomain not in self.subdomains and subdomain != self.domain and subdomain.endswith(self.domain):
+                if self.verbose:
+                    self.print_("%s%s: %s%s" % (R, self.engine_name, W, subdomain))
+                self.subdomains.append(subdomain)
+        return links
 
 
 class portscan():
@@ -1004,7 +1062,9 @@ def main(domain, threads, savefile, ports, silent, verbose, enable_bruteforce, e
                          'dnsdumpster': DNSdumpster,
                          'virustotal': Virustotal,
                          'threatcrowd': ThreatCrowd,
+                         'otx': ThreatCrowd,
                          'ssl': CrtSearch,
+                         'hackertarget': PassiveDNS,
                          'passivedns': PassiveDNS
                          }
 
@@ -1034,6 +1094,10 @@ def main(domain, threads, savefile, ports, silent, verbose, enable_bruteforce, e
         search_list.add(subdomain)
 
     if enable_bruteforce:
+        if subbrute is None:
+            print(R + "[!] Bruteforce requested but subbrute could not be imported: %s" % subbrute_import_error + W)
+            print(Y + "[!] Install dependencies with: python -m pip install -r requirements.txt" + W)
+            raise SystemExit(1)
         if not silent:
             print(G + "[-] Starting bruteforce module now using subbrute.." + W)
         record_type = False
@@ -1102,7 +1166,7 @@ ahosts = ['\033[94m== A records ==\033[0m']
 
 
 def lookup(guess, name_server):
-    if (debug):
+    if (debug_enabled()):
         print('Trying ' + guess + ' at ' + name_server)
 
     use_tcp = False
@@ -1114,8 +1178,8 @@ def lookup(guess, name_server):
     try:
         response_q = query.send(name_server, 53, use_tcp, timeout=3)
         if response_q:
-            if (debug):
-                print("response_q: " + response_q)
+            if (debug_enabled()):
+                print("response_q: " + str(response_q))
             response = dnslib.DNSRecord.parse(response_q)
     except KeyboardInterrupt:
         print('User exit')
@@ -1125,16 +1189,16 @@ def lookup(guess, name_server):
         print(R + "ERROR - possible socket timeout when trying " + guess + ' at server ' + name_server + W)
         pass
     if response:
-        if debug:
+        if debug_enabled():
             print("Decoded response:\n" + str(response) + "\n")
         rcode = dnslib.RCODE[response.header.rcode]
         if rcode == 'NOERROR' or rcode == 'NXDOMAIN':
             # success, this is a valid subdomain
-            if debug:
+            if debug_enabled():
                 print("response.rr:\n" + str(response.rr) + "\n")
             for r in response.rr:
                 # note that we are looping through each piece of the answer but we only return from this method once... we must pick what we return verrry carefully, see explantion below
-                if debug:
+                if debug_enabled():
                     print("r:\n" + str(r) + "\n")
                 rtype = None
                 try:
