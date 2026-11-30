@@ -1,6 +1,6 @@
 # Project Status
 
-Please note I am not actively supporting this project. I may return to subdomain research at some point but my security interests lie elsewhere at the moment and my time is divided among other things. If you find an issue feel free to send a PR or fork it into your own project. Thanks. 
+Please note I am not actively supporting this project. I may return to subdomain research at some point but my security interests lie elsewhere at the moment and my time is divided among other things. If you find an issue my recommendation at this time is to fork the repo into your own project and work on it from there. Cheers!
 
 ## Turbolist3r
 
