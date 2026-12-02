@@ -10,6 +10,55 @@ Turbolist3r queries public DNS servers for each discovered subdomain. If the sub
 
 Please do not use for illegal purposes.
 
+## Modern Python support
+
+This repository has been updated to run on modern Python 3 releases. The fixes were verified on Python 3.13, the newest Python interpreter installed in this workspace. Python 3.14 is the current upstream stable line as of May 2026; these dependency pins are not expected to block Python 3.14, but this repository does not claim a local Python 3.14 verification run. Python 2 is no longer supported.
+
+Create a clean environment and install dependencies:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+On Unix-like systems:
+
+```sh
+python3.13 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install -r requirements.txt
+```
+
+Run the tool:
+
+```sh
+python turbolist3r.py -d google.com
+```
+
+Run a reliable passive-DNS-backed enumeration and save DNS analysis:
+
+```sh
+python turbolist3r.py -d google.com -e hackertarget -q -o google_hosts.txt -a --saverdns google_analysis.txt
+```
+
+Run automated compatibility tests:
+
+```sh
+python -W error::SyntaxWarning -m py_compile turbolist3r.py subbrute/subbrute.py
+python -m unittest -v tests.test_modern_compat
+```
+
+## Data source notes
+
+Turbolist3r depends on public third-party data sources that change independently of this project. Current behavior:
+
+* `ssl` uses crt.sh certificate transparency JSON via the current `Identity` query form. crt.sh can intermittently return gateway errors; the engine skips failures instead of crashing.
+* `passivedns` and `hackertarget` use the HackerTarget Host Search API. Free usage is rate-limited by HackerTarget.
+* `virustotal` uses the VirusTotal API v3 subdomains endpoint. Set `VIRUSTOTAL_API_KEY` or `VT_API_KEY`; otherwise this source is skipped with a clear message.
+* `threatcrowd` is retained as a compatibility engine name but now queries AlienVault OTX passive DNS because ThreatCrowd is no longer resolvable. Set `OTX_API_KEY` to avoid anonymous rate limits.
+* `dnsdumpster` may reject automated requests or omit the CSRF token. When that happens, Turbolist3r reports the issue and continues with other sources.
+
 ## Screenshots
 
 ![Screenshot 1](https://cp270.files.wordpress.com/2019/01/turbo-lister.png)
@@ -75,47 +124,18 @@ Short Form    | Long Form     | Description
 
 
 ## Dependencies:
-Turbolist3r depends on the `dnslib`, `requests`, and `argparse` python modules. The `subbrute` module is required for bruteforce capability, but Turbolist3r should run without it as long as you don't invoke bruteforce. Submit a PR or contact me if you have issues.
+Turbolist3r depends on the pinned Python packages in `requirements.txt`:
 
-#### dnslib Module
+* `dnslib` for DNS packet queries used by the analysis module.
+* `dnspython` for the bundled `subbrute` bruteforce module.
+* `requests` for HTTP-based OSINT sources.
 
-The dnslib module can be downloaded from [https://bitbucket.org/paulc/dnslib/](https://bitbucket.org/paulc/dnslib/) or installed on many systems using:
+`argparse` is part of the Python standard library and is no longer installed from PyPI.
 
-``pip install dnslib``
+Install all runtime dependencies with:
 
-
-#### requests Module
-
-- Install for Ubuntu/Debian:
-```
-sudo apt-get install python-requests
-```
-
-- Install for Centos/Redhat:
-```
-sudo yum install python-requests
-```
-
-- Install using pip on Linux:
-```
-sudo pip install requests
-```
-
-#### argparse Module
-
-- Install for Ubuntu/Debian:
-```
-sudo apt-get install python-argparse
-```
-
-- Install for Centos/Redhat:
-```
-sudo yum install python-argparse
-``` 
-
-- Install using pip:
-```
-sudo pip install argparse
+```sh
+python -m pip install -r requirements.txt
 ```
 
 ## License
